@@ -1,0 +1,1167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kalshi forecast accuracy</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Newsreader:opsz,wght@6..72,400&display=swap">
+<style>
+  :root {
+    color-scheme: light;
+    --color-fg: #16202b; --color-fg-muted: #5b6876; --color-bg: #ffffff; --color-panel: #ffffff;
+    --color-border-line: #dde2e8; --cds-text-secondary: #5b6876; --cds-border: #dde2e8;
+    --cds-surface-popover: #ffffff; --cds-shadow-popover: 0 6px 24px rgba(15, 30, 50, 0.16);
+    --cds-chart-muted: #b3bcc7; --cds-chart-grid: #e6eaef; --cds-chart-axis: #c3cad3; --cds-chart-reference: #8c97a4;
+    --kx-c0: #1f6fd0; --kx-c1: #e06a1b;
+    --font-anthropic-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-anthropic-serif: "Newsreader", Georgia, "Times New Roman", serif;
+    --cds-font-size-caption: 0.8125rem; --cds-font-size-body: 0.9375rem; --cds-font-size-heading: 1.125rem; --cds-font-size-title: 2.25rem;
+    --cds-font-weight-medium: 500;
+    --cds-gap-xs: 4px; --cds-gap-sm: 8px; --cds-gap-md: 16px; --cds-gap-lg: 24px; --cds-gap-xl: 40px;
+    --cds-pad-xs: 4px; --cds-pad-sm: 8px; --cds-pad-md: 12px; --cds-pad-lg: 20px; --cds-pad-xl: 28px;
+    --cds-radius: 10px;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --color-fg: #e8edf3; --color-fg-muted: #9aa7b6; --color-bg: #0d1218; --color-panel: #151c25;
+    --color-border-line: #283341; --cds-text-secondary: #9aa7b6; --cds-border: #283341;
+    --cds-surface-popover: #1d2733; --cds-shadow-popover: 0 6px 24px rgba(0, 0, 0, 0.55);
+    --cds-chart-muted: #5d6b80; --cds-chart-grid: #222c39; --cds-chart-axis: #3a4758; --cds-chart-reference: #6f7d8f;
+    --kx-c0: #4f9bf5; --kx-c1: #f08a3c;
+  }
+  body { transition: background-color 200ms ease, color 200ms ease; }
+  #dash-root { position: relative; }
+  .kx-theme { position: absolute; top: 16px; right: max(16px, env(safe-area-inset-right, 0px)); z-index: 3; font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  .kx-theme:hover { border-color: var(--color-fg-muted); }
+  .kx-theme:focus-visible { outline: 2px solid var(--kx-c0); outline-offset: 2px; }
+  body { margin: 0; background: var(--color-bg); color: var(--color-fg); font: var(--cds-font-size-body)/1.4 var(--font-anthropic-sans); }
+  #dash-root { max-width: 1040px; margin: 0 auto; padding: 40px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px)); }
+  .dash-select { font: inherit; color: var(--color-fg); background-color: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: 8px; padding: 6px 10px; max-width: 100%; }
+  .dash-select:focus-visible { outline: 2px solid var(--kx-c0); outline-offset: 1px; }
+</style>
+<script>
+  // Use the theme picked last time; white unless dark was chosen.
+  (() => {
+    let theme = 'light';
+    try { theme = localStorage.getItem('kx-theme') === 'dark' ? 'dark' : 'light'; } catch (e) {}
+    document.documentElement.setAttribute('data-theme', theme);
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="dashboard_data/data.js"></script>
+<script>
+  // A small local stand-in for the data layer the page's scripts talk to.
+  window.dash = (() => {
+    const D = window.KX_DATA || {};
+    const calcs = {}, draws = [], listeners = [], mounted = new Map();
+    const params = {category: 'All', horizon: 7, event: ''};
+    let queued = false;
+    const data = (id) => {
+      if (calcs[id]) {
+        try { return {status: 'ok', data: calcs[id].fn(...calcs[id].inputs.map((i) => data(i).data))}; }
+        catch (e) { console.error(e); return {status: 'error', data: null}; }
+      }
+      return D[id] ? {status: 'ok', data: D[id]} : {status: 'error', data: []};
+    };
+    const run = () => {
+      queued = false;
+      listeners.forEach((f) => f());
+      draws.forEach((d) => document.querySelectorAll('[data-draw="' + d.name + '"]').forEach((el) => {
+        if (typeof d.fn === 'function') { d.fn(el); return; }
+        if (!mounted.has(el)) { el.replaceChildren(); mounted.set(el, d.fn.mount(el)); }
+        d.fn.update(el, mounted.get(el));
+      }));
+    };
+    const queue = () => { if (!queued) { queued = true; requestAnimationFrame(run); } };
+    window.addEventListener('resize', queue);
+    return {
+      data, colors: ['var(--kx-c0)', 'var(--kx-c1)'],
+      calc: (id, o) => { calcs[id] = o; },
+      draw: (name, fn) => { if (fn) draws.push({name, fn}); queue(); },
+      onData: (f) => { listeners.push(f); queue(); },
+      params: () => Object.assign({}, params),
+      setParams: (p) => { Object.assign(params, p); queue(); },
+      resetParams() {}, setLink() {}, refresh() {}, loader() {},
+    };
+  })();
+</script>
+</head>
+<body>
+<div id="dash-root">
+<button type="button" class="kx-theme" id="kx-theme" aria-pressed="false">Dark mode</button>
+<style>
+  .kx-page { display: flex; flex-direction: column; gap: var(--cds-gap-xl); font-family: var(--font-anthropic-sans); color: var(--color-fg); }
+  .kx-head { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); align-items: flex-end; justify-content: space-between; }
+  .kx-head-text { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: var(--cds-gap-sm); }
+  .kx-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; text-wrap: balance; }
+  .kx-lede { margin: 0; max-width: 68ch; font-size: var(--cds-font-size-body); line-height: 1.5; }
+  .kx-lede b, .kx-note b { font-weight: var(--cds-font-weight-medium); font-variant-numeric: tabular-nums; }
+  .kx-note { margin: 0; max-width: 72ch; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); line-height: 1.5; }
+  .kx-control { display: flex; flex-direction: column; gap: var(--cds-gap-xs); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .kx-section { display: flex; flex-direction: column; gap: var(--cds-gap-md); min-width: 0; }
+  .kx-section-head { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); align-items: flex-end; justify-content: space-between; }
+  .kx-h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0; text-wrap: balance; }
+  .kx-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-md); }
+  .kx-tile { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: flex; flex-direction: column; gap: var(--cds-gap-xs); min-width: 0; }
+  .kx-tile-label { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .kx-tile-num { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 2rem; line-height: 1.15; font-variant-numeric: tabular-nums; min-height: 2.3rem; }
+  .kx-tile-sub { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+  .kx-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+  .kx-chart { min-height: 300px; min-width: 0; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .kx-chart-tall { min-height: 340px; }
+  .kx-chartbox { position: relative; }
+  .kx-svg { display: block; max-width: 100%; }
+  .kx-surface { touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; margin: 0 auto; }
+  .kx-surface.kx-dragging { cursor: grabbing; }
+  .kx-axis text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); font-family: var(--font-anthropic-sans); font-variant-numeric: tabular-nums; }
+  .kx-axis line, .kx-axis path { stroke: var(--cds-chart-axis); }
+  .kx-grid line { stroke: var(--cds-chart-grid); }
+  .kx-label { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); font-family: var(--font-anthropic-sans); font-variant-numeric: tabular-nums; }
+  .kx-label-strong { fill: var(--color-fg); }
+  .kx-floor { fill: var(--color-bg); stroke: var(--cds-chart-axis); }
+  .kx-floorline { stroke: var(--cds-chart-grid); fill: none; }
+  .kx-ramp { stroke: var(--color-fg); stroke-width: 1.25; stroke-dasharray: 4 4; fill: none; opacity: 0.55; pointer-events: none; }
+  .kx-face { stroke: var(--color-panel); stroke-width: 0.5; stroke-linejoin: round; }
+  .kx-tip { position: absolute; z-index: 2; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); font-size: var(--cds-font-size-caption); color: var(--cds-text-secondary); max-width: 260px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .kx-tip-h { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); }
+  .kx-legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-xs) var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .kx-key { display: inline-flex; align-items: center; gap: var(--cds-gap-xs); }
+  .kx-swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; background: var(--cds-chart-muted); }
+  .kx-swatch-line { height: 3px; width: 16px; border-radius: 2px; }
+  .kx-swatch-dash { height: 0; width: 16px; background: none; border-top: 2px dashed var(--color-fg-muted); border-radius: 0; }
+  .kx-bars { display: flex; flex-direction: column; gap: var(--cds-gap-md); }
+  .kx-bar-row { display: flex; flex-direction: column; gap: var(--cds-gap-xs); }
+  .kx-bar-top { display: flex; justify-content: space-between; gap: var(--cds-gap-md); font-size: var(--cds-font-size-body); color: var(--color-fg); }
+  .kx-bar-val { color: var(--color-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: var(--cds-font-size-caption); }
+  .kx-bar-val b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); font-size: var(--cds-font-size-body); }
+  .kx-bar-track { position: relative; height: 14px; background: var(--cds-chart-grid); border-radius: 3px; }
+  .kx-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
+  .kx-bar-base { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--color-fg); }
+  .kx-tablewrap { overflow-x: auto; }
+  .kx-table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-body); }
+  .kx-table th { text-align: left; font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); padding: var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+  .kx-table td { padding: var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+  .kx-table .kx-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kx-details { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.55; max-width: 76ch; }
+  .kx-details summary { cursor: pointer; color: var(--color-fg); }
+  .kx-details p { margin: var(--cds-gap-sm) 0 0; }
+
+  #dash-root { max-width: 1240px; padding-top: 0; }
+  .kx-page { gap: 0; }
+  .kx-hero, .kx-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: center; }
+  .kx-hero { min-height: min(92vh, 820px); padding-block: 32px; }
+  .kx-row { padding-block: 64px; border-top: 1px solid var(--color-border-line); }
+  .kx-row-top { align-items: start; }
+  .kx-text { display: flex; flex-direction: column; gap: 18px; min-width: 0; max-width: 54ch; }
+  .kx-figure { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .kx-title { font-size: clamp(2.5rem, 5.2vw, 4.25rem); line-height: 1.04; letter-spacing: -0.01em; }
+  .kx-h2 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: clamp(1.5rem, 2.6vw, 2rem); line-height: 1.15; }
+  .kx-lede { font-size: 1.0625rem; line-height: 1.55; }
+  .kx-body { margin: 0; font-size: 1rem; line-height: 1.6; }
+  .kx-body b { font-weight: var(--cds-font-weight-medium); font-variant-numeric: tabular-nums; }
+  .kx-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 16px 20px; padding-block: 16px; border-block: 1px solid var(--color-border-line); }
+  .kx-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .kx-stat-label, .kx-stat-sub { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-variant-numeric: tabular-nums; }
+  .kx-stat-num { font-family: var(--font-anthropic-serif); font-size: 1.9rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  .kx-control { align-self: flex-start; max-width: 100%; }
+  .kx-surface { overflow: visible; }
+  .kx-chart-tall { min-height: 380px; }
+  .kx-sub { display: block; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .kx-details { padding-block: 32px; border-top: 1px solid var(--color-border-line); }
+  @media (max-width: 860px) {
+    .kx-hero, .kx-row { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    .kx-hero { min-height: 0; }
+    .kx-row { padding-block: 40px; }
+  }
+  .kx-face { transition: opacity 160ms ease; }
+  .kx-has-hot g:not(.kx-hot) .kx-face { opacity: 0.35; }
+  .kx-hot .kx-face { stroke: var(--color-fg); stroke-width: 1.25; }
+  .kx-bar-fill { border-radius: 7px; }
+  .kx-bar-track { border-radius: 7px; }
+  .kx-bar-row:hover .kx-bar-track { background: var(--cds-chart-axis); }
+  @media (prefers-reduced-motion: no-preference) {
+    .kx-bar-fill { transition: width 900ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+  }
+  .kx-frame { stroke: var(--cds-chart-axis); fill: none; }
+  .kx-frame-faint { stroke: var(--cds-chart-grid); }
+  .kx-dot { stroke: var(--color-panel); stroke-width: 0.5; cursor: pointer; }
+  .kx-ring { fill: none; stroke: var(--color-fg); stroke-width: 1.5; pointer-events: none; }
+  .kx-drop { stroke: var(--color-fg); stroke-width: 1; stroke-dasharray: 2 3; pointer-events: none; }
+  .kx-toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+  .kx-toggle { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: var(--cds-font-size-caption); color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-fg); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+  .kx-toggle[aria-pressed="false"] { color: var(--color-fg-muted); border-color: var(--color-border-line); }
+  .kx-toggle[aria-pressed="false"] .kx-swatch { opacity: 0.25; }
+  .kx-toggle:focus-visible { outline: 2px solid var(--kx-c0); outline-offset: 2px; }
+  .kx-swatch-dot { border-radius: 50%; }
+  .kx-card { border: 0; background: none; padding: 0; border-radius: 0; }
+  .kx-figure { --color-panel: var(--color-bg); }
+  .kx-row-wide { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .kx-row-flip > .kx-text { order: 2; justify-self: end; }
+  .kx-row-flip.kx-row-wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .kx-row-stack { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .kx-split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 56px; align-items: end; }
+  .kx-split > .kx-text:last-child { max-width: 64ch; }
+  @media (max-width: 860px) {
+    .kx-row-wide, .kx-row-flip.kx-row-wide, .kx-split { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    .kx-row-flip > .kx-text { order: 0; justify-self: start; }
+  }
+</style>
+
+<div class="kx-page">
+
+  <header class="kx-hero" id="top">
+    <div class="kx-text">
+      <h1 class="kx-title">Kalshi forecast accuracy</h1>
+      <p class="kx-lede">A week before close, Kalshi prices scored a Brier of <b data-draw="h-brier" data-h="7">—</b> across <b data-draw="h-n" data-h="7">—</b> settled markets. Always quoting the share that resolved Yes would have scored <b data-draw="h-base" data-h="7">—</b>.</p>
+      <p class="kx-note">A Brier score is the squared gap between the price and what happened. 0 is a perfect forecast, and a price stuck at 50¢ always scores 0.25.</p>
+      <div class="kx-stats" id="tiles">
+        <div class="kx-stat">
+          <div class="kx-stat-label">1 day before</div>
+          <div class="kx-stat-num" data-draw="h-brier" data-h="1">—</div>
+          <div class="kx-stat-sub">base rate <span data-draw="h-base" data-h="1">—</span></div>
+        </div>
+        <div class="kx-stat">
+          <div class="kx-stat-label">7 days before</div>
+          <div class="kx-stat-num" data-draw="h-brier" data-h="7">—</div>
+          <div class="kx-stat-sub">base rate <span data-draw="h-base" data-h="7">—</span></div>
+        </div>
+        <div class="kx-stat">
+          <div class="kx-stat-label">30 days before</div>
+          <div class="kx-stat-num" data-draw="h-brier" data-h="30">—</div>
+          <div class="kx-stat-sub">base rate <span data-draw="h-base" data-h="30">—</span></div>
+        </div>
+        <div class="kx-stat">
+          <div class="kx-stat-label">90 days before</div>
+          <div class="kx-stat-num" data-draw="h-brier" data-h="90">—</div>
+          <div class="kx-stat-sub">base rate <span data-draw="h-base" data-h="90">—</span></div>
+        </div>
+      </div>
+      <label class="kx-control">Category
+        <select class="dash-select" id="category" data-draw="category" aria-label="Category"></select>
+      </label>
+    </div>
+    <div class="kx-figure" id="calibration">
+      <div class="kx-chart kx-chart-tall" id="surface" data-draw="surface"></div>
+      <div class="kx-legend" id="calibration-legend">
+        <span class="kx-key"><span class="kx-swatch" data-kx-swatch="0"></span>Yes more often than priced</span>
+        <span class="kx-key"><span class="kx-swatch" data-kx-swatch="1"></span>Yes less often than priced</span>
+        <span class="kx-key"><span class="kx-swatch"></span>About as priced</span>
+        <span class="kx-key"><span class="kx-swatch kx-swatch-dash"></span>Perfectly calibrated</span>
+      </div>
+      <p class="kx-note">Do 30¢ markets resolve Yes 30% of the time? Each bar is a group of markets in the same 10¢ price band, the same number of days before close. Its height is the share that resolved Yes, and the dashed ramps show where the tops would sit if prices were exactly right. Drag to rotate, hover for the numbers. Bands with fewer than <b data-draw="min-n">—</b> markets are left out.</p>
+    </div>
+  </header>
+
+  <section class="kx-row kx-row-flip kx-row-wide" id="scatter-row">
+    <div class="kx-text">
+      <h2 class="kx-h2">Every market at three moments</h2>
+      <p class="kx-body">Each of the <b data-draw="scatter-n">—</b> dots is one market, placed by its price 30 days, 7 days and 1 day before close. Dots on the dashed diagonal never changed their mind. Markets that resolved Yes should finish high and those that resolved No low, so a dot in the wrong half a day out is a surprise.</p>
+      <div class="kx-toggles" id="scatter-toggles">
+        <button type="button" class="kx-toggle" id="show-yes" data-kx-show="showYes" aria-pressed="true"><span class="kx-swatch kx-swatch-dot" data-kx-swatch="0"></span>Resolved Yes</button>
+        <button type="button" class="kx-toggle" id="show-no" data-kx-show="showNo" aria-pressed="true"><span class="kx-swatch kx-swatch-dot" data-kx-swatch="1"></span>Resolved No</button>
+      </div>
+      <p class="kx-note">Drag to rotate, hover a dot for the market, and use the buttons to show one outcome at a time. Only markets that had already traded 30 days before close appear. The category picker at the top applies here too.</p>
+    </div>
+    <div class="kx-figure">
+      <div class="kx-chart kx-chart-tall" id="scatter" data-draw="scatter"></div>
+    </div>
+  </section>
+
+  <section class="kx-row kx-row-wide" id="horizon">
+    <div class="kx-text">
+      <h2 class="kx-h2">Prices get sharper as close approaches</h2>
+      <p class="kx-body">The line is the Brier score of the price on each day counting down to close. It sits at <b data-draw="h-brier" data-h="90">—</b> three months out and falls to <b data-draw="h-brier" data-h="1">—</b> on the last day. The dashed line is what always quoting the base rate would score on the same markets, so the gap between the two is what the market adds.</p>
+      <div class="kx-legend" id="horizon-legend">
+        <span class="kx-key"><span class="kx-swatch kx-swatch-line" data-kx-swatch="0"></span>Kalshi price</span>
+        <span class="kx-key"><span class="kx-swatch kx-swatch-dash"></span>Always quoting the base rate</span>
+      </div>
+      <p class="kx-note">Days are counted back from when trading closed. Some markets, elections among them, stay open after the result is known, which flatters the last few days.</p>
+    </div>
+    <div class="kx-figure kx-card">
+      <div class="kx-chart" id="horizon-chart" data-draw="horizon-chart"></div>
+    </div>
+  </section>
+
+  <section class="kx-row kx-row-flip" id="categories">
+    <div class="kx-text">
+      <h2 class="kx-h2">Some categories are priced far better than others</h2>
+      <p class="kx-body"><b data-draw="cat-days">—</b> before close, <b data-draw="cat-best">—</b> was priced most accurately and <b data-draw="cat-worst">—</b> least. Each bar is a category's Brier score, so shorter is better.</p>
+      <p class="kx-note">The tick on each bar is what always quoting that category's base rate would have scored. A bar that stops short of its tick beat the base rate.</p>
+      <label class="kx-control">Days before close
+        <select class="dash-select kx-horizon" id="horizon-pick" aria-label="Days before close">
+          <option value="1">1 day</option>
+          <option value="7" selected>7 days</option>
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+        </select>
+      </label>
+    </div>
+    <div class="kx-figure kx-card">
+      <div class="kx-chart" id="category-bars" data-draw="category-bars"></div>
+    </div>
+  </section>
+
+  <section class="kx-row kx-row-stack" id="paths">
+    <div class="kx-split">
+      <div class="kx-text">
+        <h2 class="kx-h2">How the price moved in the biggest events</h2>
+        <div class="kx-legend" id="paths-legend">
+          <span class="kx-key"><span class="kx-swatch kx-swatch-line" data-kx-swatch="0"></span>Resolved Yes</span>
+          <span class="kx-key"><span class="kx-swatch kx-swatch-line"></span>Resolved No</span>
+        </div>
+      </div>
+      <div class="kx-text">
+        <p class="kx-body">Each line is one market's daily price over the days before it closed, for the 30 events with the most trading. Pick an event to see when the market made up its mind, and hover a line to see which outcome it is.</p>
+        <label class="kx-control">Event
+          <select class="dash-select" id="event" data-draw="event" aria-label="Event"></select>
+        </label>
+      </div>
+    </div>
+    <div class="kx-figure kx-card">
+      <div class="kx-chart" id="paths-chart" data-draw="paths-chart"></div>
+    </div>
+  </section>
+
+  <section class="kx-row kx-row-top kx-row-wide" id="misses">
+    <div class="kx-text">
+      <h2 class="kx-h2">Biggest misses a week out</h2>
+      <p class="kx-body">These are the markets where the price 7 days before close was furthest from what happened: long shots that came in, and near-certainties that didn't. The list follows the category picked at the top of the page.</p>
+    </div>
+    <div class="kx-figure kx-card kx-tablewrap">
+      <table class="kx-table" id="misses-table">
+        <thead>
+          <tr>
+            <th>Market</th>
+            <th class="kx-num">Price 7 days before</th>
+            <th>Resolved</th>
+          </tr>
+        </thead>
+        <tbody data-draw="misses-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details class="kx-details" id="method">
+    <summary>How these numbers are worked out</summary>
+    <p>The markets are settled yes/no markets from Kalshi's public API: the ten highest-volume series in each of nine categories, up to 40 markets per series, keeping only markets that were open at least 7 days with at least 1,000 contracts traded. Series made of one-day markets, such as daily temperatures, drop out under that rule.</p>
+    <p>The price a given number of days before close is the last traded price at or before that moment. Days with no trade carry the last trade forward, and a market only counts at a horizon once it has traded. Points with fewer than 20 markets are not shown.</p>
+    <p>Many events list several markets of which only one can resolve Yes, such as each possible Fed decision. Most of those resolve No, so a low Brier score is easier to get than it looks. The base-rate figure beside each score is the fair comparison.</p>
+  </details>
+
+</div>
+
+<script>
+  // Shared helpers.
+  window.kx = {
+    MIN_N: 5,
+    f3: d3.format('.3f'),
+    pct: d3.format('.0%'),
+    int: d3.format(','),
+    cat() { return dash.params().category || 'All'; },
+    motion() { return window.matchMedia('(prefers-reduced-motion: no-preference)').matches; },
+    // True the first time a drawing shows this key, so entry motion plays once per view.
+    fresh(el, key) { const was = el.__kxKey; el.__kxKey = key; return was !== key && this.motion(); },
+    drawIn(paths, ms) {
+      paths.each(function () {
+        const len = this.getTotalLength();
+        d3.select(this).attr('stroke-dasharray', len + ' ' + len).attr('stroke-dashoffset', len)
+          .transition().duration(ms).ease(d3.easeCubicOut).attr('stroke-dashoffset', 0)
+          .on('end', function () { d3.select(this).attr('stroke-dasharray', null); });
+      });
+    },
+    fadeIn(sel, ms) { sel.style('opacity', 0).transition().delay(ms * 0.35).duration(ms).style('opacity', 1); },
+    horizon() { return Number(dash.params().horizon) || 7; },
+    enc(s) { return String(s).replace(/[%&=]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()); },
+    // True when every source is loaded. Otherwise leaves a dash or a failure line in the drawing.
+    ready(el, ids, what) {
+      const st = ids.map((id) => dash.data(id).status);
+      if (!st.includes('loading')) el.classList.remove('dash-skeleton');
+      if (st.every((s) => s === 'ok')) return true;
+      el.replaceChildren(st.includes('error') && what ? what + ' didn’t load.' : '—');
+      return false;
+    },
+    tip(box) {
+      const t = document.createElement('div');
+      t.className = 'kx-tip';
+      t.hidden = true;
+      box.appendChild(t);
+      return {
+        show(x, y, lines) {
+          t.replaceChildren(...lines.map((s, i) => {
+            const d = document.createElement('div');
+            d.textContent = s;
+            if (i === 0) d.className = 'kx-tip-h';
+            return d;
+          }));
+          t.hidden = false;
+          const w = t.offsetWidth, h = t.offsetHeight, bw = box.clientWidth;
+          t.style.left = Math.max(0, Math.min(bw - w, x + 14)) + 'px';
+          t.style.top = Math.max(0, y - h - 12) + 'px';
+        },
+        hide() { t.hidden = true; },
+      };
+    },
+  };
+
+  dash.calc('totals', {
+    title: 'Markets per category',
+    description: 'How many settled yes/no markets each category has, and the share that resolved Yes.',
+    inputs: ['markets'],
+    fn: (markets) => {
+      const count = (rows, category) => ({
+        category,
+        markets: rows.length,
+        yes_share: rows.length ? rows.filter((m) => m.result === 'yes').length / rows.length : 0,
+      });
+      const names = Array.from(new Set(markets.map((m) => m.category))).sort();
+      return [count(markets, 'All')].concat(names.map((c) => count(markets.filter((m) => m.category === c), c)));
+    },
+  });
+
+  dash.calc('misses', {
+    title: 'Biggest misses a week out',
+    description: 'The 8 markets whose price 7 days before close was furthest from the result, in the chosen category.',
+    inputs: ['markets'],
+    fn: (markets) => {
+      const category = dash.params().category || 'All';
+      return markets
+        .filter((m) => m.p7 !== null && m.p7 !== undefined && m.p7 !== '' && (category === 'All' || m.category === category))
+        .map((m) => ({
+          ticker: m.ticker,
+          title: m.title,
+          series: m.series,
+          price_cents: Math.round(Number(m.p7) * 100),
+          resolved: m.result === 'yes' ? 'Yes' : 'No',
+          miss: Math.abs(Number(m.p7) - (m.result === 'yes' ? 1 : 0)),
+        }))
+        .sort((a, b) => b.miss - a.miss)
+        .slice(0, 8);
+    },
+  });
+
+  // Legend swatches take the chart colours.
+  document.querySelectorAll('[data-kx-swatch]').forEach((s) => {
+    s.style.background = dash.colors[Number(s.getAttribute('data-kx-swatch'))];
+  });
+
+  // The days-before-close picker.
+  document.querySelectorAll('.kx-horizon').forEach((sel) => {
+    sel.addEventListener('change', () => dash.setParams({horizon: Number(sel.value)}));
+  });
+  dash.onData(() => {
+    document.querySelectorAll('.kx-horizon').forEach((sel) => {
+      if (document.activeElement !== sel) sel.value = String(kx.horizon());
+    });
+  });
+</script>
+
+<script>
+  // Category picker, headline figures, the small constant.
+  dash.draw('category', (sel) => {
+    const g = dash.data('totals');
+    const rows = g.status === 'ok' && Array.isArray(g.data) ? g.data : [];
+    const opts = rows.map((r) => new Option(r.category === 'All' ? 'All categories' : r.category, r.category));
+    sel.replaceChildren(...(opts.length ? opts : [new Option('All categories', 'All')]));
+    sel.value = kx.cat();
+    sel.onchange = () => dash.setParams({category: sel.value});
+  });
+
+  const figure = (field, fmt) => (el) => {
+    const h = Number(el.getAttribute('data-h'));
+    const cat = kx.cat();
+    el.setAttribute('data-where', 'category=' + kx.enc(cat) + '&days_before=' + h);
+    const g = dash.data('horizon');
+    if (g.status !== 'loading') el.classList.remove('dash-skeleton');
+    const r = g.status === 'ok' ? g.data.find((d) => d.category === cat && Number(d.days_before) === h) : null;
+    el.textContent = r ? fmt(Number(r[field])) : '—';
+  };
+  dash.draw('h-brier', figure('brier', kx.f3));
+  dash.draw('h-base', figure('base_brier', kx.f3));
+  dash.draw('h-n', figure('markets', kx.int));
+
+  dash.draw('min-n', (el) => { el.textContent = String(kx.MIN_N); });
+</script>
+
+<script>
+  // 3D calibration bars: price band x days before close, height = share that resolved Yes.
+  dash.draw('surface', {
+    mount(el) {
+      const box = document.createElement('div');
+      box.className = 'kx-chartbox';
+      const msg = document.createElement('div');
+      const svg = d3.select(box).append('svg').attr('class', 'kx-svg kx-surface').attr('role', 'img')
+        .attr('aria-label', 'Three-dimensional bar chart of the share of markets that resolved Yes, by price band and days before close, against a perfectly calibrated ramp.');
+      const st = {
+        el, box, msg, svg,
+        gFloor: svg.append('g'), gBars: svg.append('g'), gRamp: svg.append('g'), gAxis: svg.append('g'),
+        tip: kx.tip(box),
+        yaw: -0.62, pitch: 0.5, grow: 1, bars: [], horizons: [], W: 0, H: 0, raf: 0, drag: null, touched: false,
+      };
+      el.replaceChildren(msg, box);
+
+      const node = svg.node();
+      node.addEventListener('pointerdown', (e) => {
+        st.touched = true;
+        cancelAnimationFrame(st.raf);
+        st.drag = {x: e.clientX, y: e.clientY, yaw: st.yaw, pitch: st.pitch, mouse: e.pointerType === 'mouse'};
+        node.classList.add('kx-dragging');
+        if (st.drag.mouse) node.setPointerCapture(e.pointerId);
+      });
+      node.addEventListener('pointermove', (e) => {
+        if (!st.drag) return;
+        st.tip.hide();
+        st.yaw = st.drag.yaw - (e.clientX - st.drag.x) * 0.01;
+        if (st.drag.mouse) st.pitch = Math.max(0.2, Math.min(1.25, st.drag.pitch + (e.clientY - st.drag.y) * 0.006));
+        st.render();
+      });
+      const end = () => { st.drag = null; node.classList.remove('kx-dragging'); };
+      node.addEventListener('pointerup', end);
+      node.addEventListener('pointercancel', end);
+      node.addEventListener('pointerenter', () => { st.hover = true; });
+      node.addEventListener('pointerleave', () => { st.hover = false; st.tip.hide(); });
+
+      st.render = () => {
+        const W = st.W, H = st.H;
+        if (!W) return;
+        const S = Math.min(W * 0.33, 230);
+        const cx = W / 2, cy = H * 0.68;
+        const cyaw = Math.cos(st.yaw), syaw = Math.sin(st.yaw), sp = Math.sin(st.pitch), cp = Math.cos(st.pitch);
+        // x, y in [-1, 1] on the floor, z in [0, 1] upward. Returns [screen x, screen y, nearness].
+        const proj = (x, y, z) => {
+          const X = x * S, Y = y * S * 0.82, Z = z * S * 0.95;
+          const xr = X * cyaw - Y * syaw, yr = X * syaw + Y * cyaw;
+          return [cx + xr, cy + yr * sp - Z * cp, yr];
+        };
+        const pts = (list) => list.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+        const ny = st.horizons.length || 1;
+        const yOf = (j) => -1 + (2 * (j + 0.5)) / ny;
+
+        // floor
+        st.gFloor.selectAll('polygon').data([0]).join('polygon').attr('class', 'kx-floor')
+          .attr('points', pts([proj(-1, -1, 0), proj(1, -1, 0), proj(1, 1, 0), proj(-1, 1, 0)]));
+        const lines = [];
+        for (let i = 1; i < 10; i++) lines.push([proj(-1 + i * 0.2, -1, 0), proj(-1 + i * 0.2, 1, 0)]);
+        for (let j = 1; j < ny; j++) lines.push([proj(-1, -1 + (2 * j) / ny, 0), proj(1, -1 + (2 * j) / ny, 0)]);
+        st.gFloor.selectAll('line').data(lines).join('line').attr('class', 'kx-floorline')
+          .attr('x1', (d) => d[0][0]).attr('y1', (d) => d[0][1]).attr('x2', (d) => d[1][0]).attr('y2', (d) => d[1][1]);
+
+        // bars, far ones first
+        const padX = 0.03, padY = 0.22 / ny;
+        st.bars.forEach((b) => {
+          const x0 = -1 + b.i * 0.2 + padX, x1 = -1 + (b.i + 1) * 0.2 - padX;
+          const y0 = -1 + (2 * b.j) / ny + padY, y1 = -1 + (2 * (b.j + 1)) / ny - padY;
+          const z = b.row.yes_rate * st.grow;
+          const c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+          const sides = [0, 1, 2, 3].map((k) => {
+            const a = c[k], d = c[(k + 1) % 4];
+            const q = [proj(a[0], a[1], 0), proj(d[0], d[1], 0), proj(d[0], d[1], z), proj(a[0], a[1], z)];
+            return {q, near: (q[0][2] + q[1][2]) / 2, shade: k % 2 === 0 ? 80 : 64};
+          }).sort((m, n) => m.near - n.near);
+          b.faces = sides.map((s) => ({points: pts(s.q), shade: s.shade}));
+          b.faces.push({points: pts(c.map((p) => proj(p[0], p[1], z))), shade: 100});
+          b.near = proj((x0 + x1) / 2, (y0 + y1) / 2, 0)[2];
+        });
+        const groups = st.gBars.selectAll('g').data(st.bars, (b) => b.key).join('g').sort((a, b) => a.near - b.near);
+        groups.selectAll('polygon').data((b) => b.faces.map((f) => ({f, b}))).join('polygon')
+          .attr('class', 'kx-face')
+          .attr('points', (d) => d.f.points)
+          .style('fill', (d) => 'color-mix(in srgb, ' + d.b.color + ' ' + d.f.shade + '%, black)');
+        groups.on('pointermove', (e, b) => {
+          if (st.drag) return;
+          st.gBars.classed('kx-has-hot', true).selectAll('g').classed('kx-hot', (o) => o === b);
+          const p = d3.pointer(e, st.box);
+          const days = b.row.days_before;
+          st.tip.show(p[0], p[1], [
+            'Priced ' + b.row.bin + '–' + (b.row.bin + 10) + '¢, ' + days + (days === 1 ? ' day' : ' days') + ' before close',
+            kx.pct(b.row.yes_rate) + ' resolved Yes',
+            'Average price ' + Math.round(b.row.avg_price * 100) + '¢',
+            kx.int(b.row.markets) + ' markets',
+          ]);
+        }).on('pointerleave', () => {
+          st.tip.hide();
+          st.gBars.classed('kx-has-hot', false).selectAll('g').classed('kx-hot', false);
+        });
+
+        // perfectly calibrated ramps, one per row
+        st.gRamp.selectAll('line').data(st.horizons).join('line').attr('class', 'kx-ramp')
+          .each(function (h, j) {
+            const a = proj(-1, yOf(j), 0), b = proj(1, yOf(j), 1);
+            d3.select(this).attr('x1', a[0]).attr('y1', a[1]).attr('x2', b[0]).attr('y2', b[1]);
+          });
+
+        // labels on the edges nearest the viewer
+        const labels = [];
+        const ySide = proj(0, 1, 0)[2] > proj(0, -1, 0)[2] ? 1 : -1;
+        const xSide = proj(1, 0, 0)[2] > proj(-1, 0, 0)[2] ? 1 : -1;
+        [[-1, '0¢'], [0, '50¢'], [1, '100¢']].forEach((t) => {
+          const p = proj(t[0], ySide * 1.16, 0);
+          labels.push({x: p[0], y: p[1] + 4, text: t[1], anchor: 'middle', strong: true});
+        });
+        st.horizons.forEach((h, j) => {
+          const p = proj(xSide * 1.1, yOf(j), 0);
+          labels.push({x: p[0], y: p[1] + 4, text: h + 'd', anchor: p[0] < cx ? 'end' : 'start', strong: false});
+        });
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map((c) => ({c, p: proj(c[0], c[1], 0)}));
+        const left = corners.reduce((m, c) => (c.p[0] < m.p[0] ? c : m));
+        [[0, '0%'], [0.5, '50%'], [1, '100%']].forEach((t) => {
+          const p = proj(left.c[0], left.c[1], t[0]);
+          labels.push({x: p[0] - 8, y: p[1] + 4, text: t[1], anchor: 'end', strong: false});
+        });
+        const top = proj(left.c[0], left.c[1], 1);
+        st.gAxis.selectAll('line').data([0]).join('line').attr('class', 'kx-floorline')
+          .style('stroke', 'var(--cds-chart-axis)')
+          .attr('x1', left.p[0]).attr('y1', left.p[1]).attr('x2', top[0]).attr('y2', top[1]);
+        st.gAxis.selectAll('text').data(labels).join('text')
+          .attr('class', (d) => 'kx-label' + (d.strong ? ' kx-label-strong' : ''))
+          .attr('x', (d) => d.x).attr('y', (d) => d.y).attr('text-anchor', (d) => d.anchor).text((d) => d.text);
+      };
+      return st;
+    },
+
+    update(el, st) {
+      const g = dash.data('calibration');
+      if (g.status !== 'loading') el.classList.remove('dash-skeleton');
+      const cat = kx.cat();
+      const rows = g.status === 'ok'
+        ? g.data.map((r) => ({
+            category: r.category, days_before: Number(r.days_before), bin: Number(r.bin),
+            markets: Number(r.markets), avg_price: Number(r.avg_price), yes_rate: Number(r.yes_rate),
+          })).filter((r) => r.category === cat && r.markets >= kx.MIN_N)
+        : [];
+      st.box.hidden = !rows.length;
+      st.msg.hidden = !!rows.length;
+      if (!rows.length) {
+        st.msg.textContent = g.status === 'error' ? 'This chart didn’t load.'
+          : g.status === 'ok' ? 'Too few markets in this category to draw.' : '—';
+        return;
+      }
+      st.horizons = Array.from(new Set(rows.map((r) => r.days_before))).sort((a, b) => a - b);
+      st.bars = rows.map((r) => {
+        const gap = r.yes_rate - r.avg_price;
+        const strength = Math.round(Math.min(1, Math.abs(gap) / 0.15) * 100);
+        const hue = gap >= 0 ? dash.colors[0] : dash.colors[1];
+        return {
+          key: r.days_before + ':' + r.bin, row: r, i: r.bin / 10, j: st.horizons.indexOf(r.days_before),
+          color: 'color-mix(in srgb, ' + hue + ' ' + strength + '%, var(--cds-chart-muted))',
+        };
+      });
+      st.W = Math.min(el.clientWidth || 600, 820);
+      st.H = Math.round(Math.max(320, Math.min(600, st.W * 0.9)));
+      st.svg.attr('width', st.W).attr('height', st.H);
+      // bars rise from the floor whenever a new category is shown
+      if (st.key !== cat && kx.motion()) {
+        if (st.growTimer) st.growTimer.stop();
+        st.grow = 0;
+        st.growTimer = d3.timer((ms) => {
+          st.grow = d3.easeCubicOut(Math.min(1, ms / 1100));
+          st.render();
+          if (ms >= 1100) st.growTimer.stop();
+        });
+      }
+      st.key = cat;
+      st.render();
+
+      // turns slowly until someone takes hold of it; waits while hovered or off screen
+      if (!st.spinning && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+        st.spinning = true;
+        let last = performance.now();
+        const step = (now) => {
+          const dt = Math.min(0.05, (now - last) / 1000);
+          last = now;
+          if (st.touched) return;
+          const r = st.el.getBoundingClientRect();
+          if (!st.hover && r.bottom > 0 && r.top < window.innerHeight) {
+            st.yaw += dt * 0.14;
+            st.render();
+          }
+          st.raf = requestAnimationFrame(step);
+        };
+        st.raf = requestAnimationFrame(step);
+      }
+    },
+
+    unmount(el, st) {
+      if (st) { cancelAnimationFrame(st.raf); if (st.growTimer) st.growTimer.stop(); }
+    },
+  });
+</script>
+
+<script>
+  // Brier score for every day before close.
+  dash.draw('horizon-chart', (el) => {
+    if (!kx.ready(el, ['horizon'], 'This chart')) return;
+    const cat = kx.cat();
+    const rows = dash.data('horizon').data
+      .filter((r) => r.category === cat)
+      .map((r) => ({days: Number(r.days_before), brier: Number(r.brier), base: Number(r.base_brier), markets: Number(r.markets)}))
+      .sort((a, b) => a.days - b.days);
+    if (rows.length < 2) { el.replaceChildren('Too few markets in this category to chart.'); return; }
+
+    const W = el.clientWidth || 600, H = 300, m = {t: 12, r: 16, b: 44, l: 46};
+    const box = document.createElement('div');
+    box.className = 'kx-chartbox';
+    const svg = d3.select(box).append('svg').attr('class', 'kx-svg').attr('width', W).attr('height', H).attr('role', 'img')
+      .attr('aria-label', 'Line chart of the Brier score of Kalshi prices against days before close, with the base-rate score for comparison.');
+    const x = d3.scaleLinear().domain([d3.max(rows, (r) => r.days), 1]).range([m.l, W - m.r]);
+    const y = d3.scaleLinear().domain([0, d3.max(rows, (r) => Math.max(r.brier, r.base))]).nice().range([H - m.b, m.t]);
+
+    svg.append('g').attr('class', 'kx-axis kx-grid').attr('transform', 'translate(' + m.l + ',0)')
+      .call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickPadding(8))
+      .call((g) => g.select('.domain').remove());
+    svg.append('g').attr('class', 'kx-axis').attr('transform', 'translate(0,' + (H - m.b) + ')')
+      .call(d3.axisBottom(x).ticks(Math.max(3, Math.floor(W / 100))).tickSizeOuter(0));
+    svg.append('text').attr('class', 'kx-label').attr('x', W - m.r).attr('y', H - 6).attr('text-anchor', 'end').text('days before close →');
+
+    const line = (key) => d3.line().x((r) => x(r.days)).y((r) => y(r[key]));
+    const gap = svg.append('path')
+      .attr('d', d3.area().x((r) => x(r.days)).y0((r) => y(r.base)).y1((r) => y(r.brier))(rows))
+      .style('fill', 'var(--cds-chart-muted)').attr('fill-opacity', 0.16);
+    svg.append('path').attr('d', line('base')(rows)).attr('fill', 'none')
+      .style('stroke', 'var(--color-fg-muted)').attr('stroke-width', 1.5).attr('stroke-dasharray', '5 4');
+    const main = svg.append('path').attr('d', line('brier')(rows)).attr('fill', 'none')
+      .style('stroke', dash.colors[0]).attr('stroke-width', 2.5).attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round');
+    const lastRow = rows[0];
+    const end = svg.append('g');
+    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 10).style('fill', dash.colors[0]).attr('fill-opacity', 0.2);
+    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 4.5).style('fill', dash.colors[0]).style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    end.append('text').attr('class', 'kx-label kx-label-strong').attr('x', x(lastRow.days) - 12).attr('y', y(lastRow.brier) + 16).attr('text-anchor', 'end').text(kx.f3(lastRow.brier));
+
+    const cross = svg.append('g').style('display', 'none');
+    cross.append('line').attr('y1', m.t).attr('y2', H - m.b).style('stroke', 'var(--cds-chart-reference)');
+    const dotBase = cross.append('circle').attr('r', 3.5).style('fill', 'var(--color-fg-muted)');
+    const dotBrier = cross.append('circle').attr('r', 4).style('fill', dash.colors[0]).style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    const tip = kx.tip(box);
+    svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', W - m.l - m.r).attr('height', H - m.t - m.b)
+      .attr('fill', 'transparent')
+      .on('pointermove', (e) => {
+        const p = d3.pointer(e, box);
+        const days = x.invert(p[0]);
+        const r = rows.reduce((best, d) => (Math.abs(d.days - days) < Math.abs(best.days - days) ? d : best));
+        cross.style('display', null);
+        cross.select('line').attr('x1', x(r.days)).attr('x2', x(r.days));
+        dotBase.attr('cx', x(r.days)).attr('cy', y(r.base));
+        dotBrier.attr('cx', x(r.days)).attr('cy', y(r.brier));
+        tip.show(x(r.days), Math.min(y(r.brier), y(r.base)), [
+          r.days + (r.days === 1 ? ' day' : ' days') + ' before close',
+          'Kalshi price: ' + kx.f3(r.brier),
+          'Base rate: ' + kx.f3(r.base),
+          kx.int(r.markets) + ' markets',
+        ]);
+      })
+      .on('pointerleave', () => { cross.style('display', 'none'); tip.hide(); });
+
+    const animate = kx.fresh(el, cat);
+    el.replaceChildren(box);
+    if (animate) { kx.drawIn(main, 1300); kx.fadeIn(gap, 900); kx.fadeIn(end, 600); }
+  });
+
+  // One bar per category at the chosen horizon.
+  dash.draw('category-bars', (el) => {
+    if (!kx.ready(el, ['horizon'], 'This chart')) return;
+    const h = kx.horizon();
+    const rows = dash.data('horizon').data
+      .filter((r) => r.category !== 'All' && Number(r.days_before) === h)
+      .map((r) => ({category: r.category, brier: Number(r.brier), base: Number(r.base_brier), markets: Number(r.markets)}))
+      .sort((a, b) => a.brier - b.brier);
+    if (!rows.length) { el.replaceChildren('No category has enough markets this far from close.'); return; }
+    const max = Math.max(0.25, d3.max(rows, (r) => Math.max(r.brier, r.base)));
+    const animate = kx.fresh(el, h);
+    const list = document.createElement('div');
+    list.className = 'kx-bars';
+    rows.forEach((r) => {
+      const row = document.createElement('div');
+      row.className = 'kx-bar-row';
+      const top = document.createElement('div');
+      top.className = 'kx-bar-top';
+      const name = document.createElement('span');
+      name.textContent = r.category;
+      const val = document.createElement('span');
+      val.className = 'kx-bar-val';
+      const num = document.createElement('b');
+      num.textContent = kx.f3(r.brier);
+      val.append(num, ' · base rate ' + kx.f3(r.base) + ' · ' + kx.int(r.markets) + ' markets');
+      top.append(name, val);
+      const track = document.createElement('div');
+      track.className = 'kx-bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'kx-bar-fill';
+      const width = (100 * r.brier / max) + '%';
+      if (animate) {
+        fill.style.width = '0%';
+        requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = width; }));
+      } else {
+        fill.style.width = width;
+      }
+      fill.style.background = dash.colors[0];
+      const base = document.createElement('div');
+      base.className = 'kx-bar-base';
+      base.style.left = 'calc(' + (100 * r.base / max) + '% - 1px)';
+      track.append(fill, base);
+      row.append(top, track);
+      list.appendChild(row);
+    });
+    el.replaceChildren(list);
+  });
+</script>
+
+<script>
+  // Price paths for one event.
+  const eventsOf = (rows) => {
+    const seen = new Map();
+    rows.forEach((r) => { if (!seen.has(r.event)) seen.set(r.event, r.event_label); });
+    return Array.from(seen, (d) => ({event: d[0], label: d[1]}));
+  };
+  const currentEvent = (rows) => {
+    const events = eventsOf(rows);
+    const picked = dash.params().event;
+    return events.some((e) => e.event === picked) ? picked : (events[0] ? events[0].event : '');
+  };
+
+  dash.draw('event', (sel) => {
+    const g = dash.data('paths');
+    const rows = g.status === 'ok' ? g.data : [];
+    sel.replaceChildren(...eventsOf(rows).map((e) => new Option(e.label, e.event)));
+    sel.value = currentEvent(rows);
+    sel.onchange = () => dash.setParams({event: sel.value});
+  });
+
+  dash.draw('paths-chart', (el) => {
+    if (!kx.ready(el, ['paths'], 'This chart')) return;
+    const all = dash.data('paths').data;
+    const event = currentEvent(all);
+    const series = all.filter((r) => r.event === event).map((r) => {
+      const cells = String(r.prices).split(',');
+      const last = cells.length - 1;
+      const points = [];
+      cells.forEach((c, i) => { if (c !== '') points.push({days: last - i, cents: Number(c)}); });
+      return {label: String(r.label), yes: r.result === 'yes', points};
+    }).filter((s) => s.points.length);
+    if (!series.length) { el.replaceChildren('No price history for this event.'); return; }
+
+    const W = el.clientWidth || 600, H = 320, m = {t: 12, r: 16, b: 44, l: 46};
+    const box = document.createElement('div');
+    box.className = 'kx-chartbox';
+    const svg = d3.select(box).append('svg').attr('class', 'kx-svg').attr('width', W).attr('height', H).attr('role', 'img')
+      .attr('aria-label', 'Line chart of the daily price of each market in the chosen event over the days before close.');
+    const first = d3.max(series, (s) => s.points[0].days);
+    const x = d3.scaleLinear().domain([Math.max(first, 1), 0]).range([m.l, W - m.r]);
+    const y = d3.scaleLinear().domain([0, 100]).range([H - m.b, m.t]);
+
+    svg.append('g').attr('class', 'kx-axis kx-grid').attr('transform', 'translate(' + m.l + ',0)')
+      .call(d3.axisLeft(y).tickValues([0, 25, 50, 75, 100]).tickFormat((d) => d + '¢').tickSize(-(W - m.l - m.r)).tickPadding(8))
+      .call((g) => g.select('.domain').remove());
+    svg.append('g').attr('class', 'kx-axis').attr('transform', 'translate(0,' + (H - m.b) + ')')
+      .call(d3.axisBottom(x).ticks(Math.max(3, Math.floor(W / 100))).tickSizeOuter(0));
+    svg.append('text').attr('class', 'kx-label').attr('x', W - m.r).attr('y', H - 6).attr('text-anchor', 'end').text('days before close →');
+
+    const line = d3.line().x((p) => x(p.days)).y((p) => y(p.cents));
+    const ordered = series.slice().sort((a, b) => Number(a.yes) - Number(b.yes));
+    const drawn = svg.append('g').selectAll('path').data(ordered).join('path')
+      .attr('d', (s) => line(s.points)).attr('fill', 'none').attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round')
+      .attr('stroke-width', (s) => (s.yes ? 2.5 : 1.5))
+      .style('stroke', (s) => (s.yes ? dash.colors[0] : 'var(--cds-chart-muted)'));
+    const ends = svg.append('g').selectAll('circle').data(ordered).join('circle')
+      .attr('cx', (s) => x(s.points[s.points.length - 1].days)).attr('cy', (s) => y(s.points[s.points.length - 1].cents))
+      .attr('r', (s) => (s.yes ? 4.5 : 3))
+      .style('fill', (s) => (s.yes ? dash.colors[0] : 'var(--cds-chart-muted)'))
+      .style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+
+    const dot = svg.append('circle').attr('r', 4).style('display', 'none').style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    const tip = kx.tip(box);
+    svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', W - m.l - m.r).attr('height', H - m.t - m.b)
+      .attr('fill', 'transparent')
+      .on('pointermove', (e) => {
+        const p = d3.pointer(e, box);
+        const days = Math.round(x.invert(p[0]));
+        let best = null;
+        series.forEach((s) => {
+          const pt = s.points.find((d) => d.days === days);
+          if (!pt) return;
+          const gap = Math.abs(y(pt.cents) - p[1]);
+          if (!best || gap < best.gap) best = {s, pt, gap};
+        });
+        if (!best) { dot.style('display', 'none'); tip.hide(); return; }
+        dot.style('display', null).attr('cx', x(best.pt.days)).attr('cy', y(best.pt.cents))
+          .style('fill', best.s.yes ? dash.colors[0] : 'var(--color-fg-muted)');
+        tip.show(x(best.pt.days), y(best.pt.cents), [
+          best.s.label,
+          best.pt.cents + '¢, ' + best.pt.days + (best.pt.days === 1 ? ' day' : ' days') + ' before close',
+          'Resolved ' + (best.s.yes ? 'Yes' : 'No'),
+        ]);
+      })
+      .on('pointerleave', () => { dot.style('display', 'none'); tip.hide(); });
+
+    const animate = kx.fresh(el, event);
+    el.replaceChildren(box);
+    if (animate) { kx.drawIn(drawn, 1400); kx.fadeIn(ends, 600); }
+  });
+
+  // Biggest misses table.
+  dash.draw('misses-body', (body) => {
+    const g = dash.data('misses');
+    const rows = g.status === 'ok' && Array.isArray(g.data) ? g.data : [];
+    body.replaceChildren(...rows.map((r) => {
+      const tr = document.createElement('tr');
+      tr.setAttribute('data-key', kx.enc(r.ticker));
+      const market = document.createElement('td');
+      const series = document.createElement('span');
+      series.className = 'kx-sub';
+      series.textContent = r.series;
+      market.append(r.title, series);
+      const price = document.createElement('td');
+      price.className = 'kx-num';
+      price.textContent = r.price_cents + '¢';
+      const resolved = document.createElement('td');
+      resolved.textContent = r.resolved;
+      tr.append(market, price, resolved);
+      return tr;
+    }));
+  });
+
+  // Words beside the category bars.
+  const ranked = (pick) => (el) => {
+    const g = dash.data('horizon');
+    const h = kx.horizon();
+    const rows = g.status === 'ok'
+      ? g.data.filter((r) => r.category !== 'All' && Number(r.days_before) === h).sort((a, b) => Number(a.brier) - Number(b.brier))
+      : [];
+    el.textContent = rows.length ? pick(rows) : '—';
+  };
+  dash.draw('cat-best', ranked((rows) => rows[0].category));
+  dash.draw('cat-worst', ranked((rows) => rows[rows.length - 1].category));
+  dash.draw('cat-days', (el) => { const h = kx.horizon(); el.textContent = h + (h === 1 ? ' day' : ' days'); });
+</script>
+<script>
+  // 3D scatter: one dot per market, placed by its price 30, 7 and 1 days before close.
+  document.querySelectorAll('.kx-toggle').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const on = btn.getAttribute('aria-pressed') !== 'true';
+      btn.setAttribute('aria-pressed', String(on));
+      const change = {};
+      change[btn.getAttribute('data-kx-show')] = on;
+      dash.setParams(change);
+    });
+  });
+
+  dash.draw('scatter-n', (el) => {
+    const g = dash.data('markets');
+    const cat = kx.cat();
+    const has = (v) => v !== null && v !== undefined && v !== '';
+    const n = g.status === 'ok'
+      ? g.data.filter((m) => (cat === 'All' || m.category === cat) && has(m.p1) && has(m.p7) && has(m.p30)).length
+      : null;
+    el.textContent = n === null ? '—' : kx.int(n);
+  });
+
+  dash.draw('scatter', {
+    mount(el) {
+      const box = document.createElement('div');
+      box.className = 'kx-chartbox';
+      const msg = document.createElement('div');
+      const svg = d3.select(box).append('svg').attr('class', 'kx-svg kx-surface').attr('role', 'img')
+        .attr('aria-label', 'Three-dimensional scatter plot of markets by their price 30 days, 7 days and 1 day before close, coloured by whether they resolved Yes or No.');
+      const st = {
+        el, box, msg, svg,
+        gFrame: svg.append('g'), gDots: svg.append('g'), gHot: svg.append('g'), gAxis: svg.append('g'),
+        tip: kx.tip(box),
+        yaw: -0.7, pitch: 0.42, grow: 1, pts: [], W: 0, H: 0, raf: 0, drag: null, touched: false, hot: null,
+      };
+      el.replaceChildren(msg, box);
+
+      const node = svg.node();
+      node.addEventListener('pointerdown', (e) => {
+        st.touched = true;
+        cancelAnimationFrame(st.raf);
+        st.drag = {x: e.clientX, y: e.clientY, yaw: st.yaw, pitch: st.pitch, mouse: e.pointerType === 'mouse'};
+        node.classList.add('kx-dragging');
+        if (st.drag.mouse) node.setPointerCapture(e.pointerId);
+      });
+      node.addEventListener('pointermove', (e) => {
+        if (!st.drag) return;
+        st.tip.hide();
+        st.hot = null;
+        st.yaw = st.drag.yaw - (e.clientX - st.drag.x) * 0.01;
+        if (st.drag.mouse) st.pitch = Math.max(0.05, Math.min(1.35, st.drag.pitch + (e.clientY - st.drag.y) * 0.006));
+        st.render();
+      });
+      const end = () => { st.drag = null; node.classList.remove('kx-dragging'); };
+      node.addEventListener('pointerup', end);
+      node.addEventListener('pointercancel', end);
+      node.addEventListener('pointerenter', () => { st.hover = true; });
+      node.addEventListener('pointerleave', () => { st.hover = false; st.hot = null; st.tip.hide(); st.render(); });
+
+      st.render = () => {
+        const W = st.W, H = st.H;
+        if (!W) return;
+        const S = Math.min(W * 0.27, 190), tall = 1.7;
+        const cx = W / 2, cy = H * 0.7;
+        const cyaw = Math.cos(st.yaw), syaw = Math.sin(st.yaw), sp = Math.sin(st.pitch), cp = Math.cos(st.pitch);
+        // x, y, z are prices from 0 to 1. Returns [screen x, screen y, nearness].
+        const proj = (x, y, z) => {
+          const X = (x * 2 - 1) * S, Y = (y * 2 - 1) * S, Z = z * S * tall;
+          const xr = X * cyaw - Y * syaw, yr = X * syaw + Y * cyaw;
+          return [cx + xr, cy + yr * sp - Z * cp, yr];
+        };
+        const seg = (a, b, cls) => ({a: proj(a[0], a[1], a[2]), b: proj(b[0], b[1], b[2]), cls});
+
+        // the box the dots sit in
+        const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+        const edges = [];
+        [0.25, 0.5, 0.75].forEach((v) => {
+          edges.push(seg([v, 0, 0], [v, 1, 0], 'kx-floorline'));
+          edges.push(seg([0, v, 0], [1, v, 0], 'kx-floorline'));
+        });
+        edges.push(seg([0, 0, 0], [1, 1, 1], 'kx-ramp'));
+        st.gFrame.selectAll('line').data(edges).join('line').attr('class', (d) => d.cls)
+          .attr('x1', (d) => d.a[0]).attr('y1', (d) => d.a[1]).attr('x2', (d) => d.b[0]).attr('y2', (d) => d.b[1]);
+
+        // dots, far ones first, nearer ones larger and more solid
+        const reach = S * 1.42;
+        st.pts.forEach((p) => {
+          const q = proj(p.x, p.y, p.z * st.grow);
+          p.sx = q[0]; p.sy = q[1]; p.near = q[2];
+          p.t = Math.max(0, Math.min(1, (q[2] / reach + 1) / 2));
+        });
+        st.gDots.selectAll('circle').data(st.pts, (p) => p.key).join('circle')
+          .sort((a, b) => a.near - b.near)
+          .attr('class', 'kx-dot')
+          .attr('cx', (p) => p.sx).attr('cy', (p) => p.sy)
+          .attr('r', (p) => 2.4 + 2 * p.t)
+          .attr('fill-opacity', (p) => 0.35 + 0.55 * p.t)
+          .style('fill', (p) => (p.yes ? dash.colors[0] : dash.colors[1]))
+          .on('pointermove', (e, p) => {
+            if (st.drag) return;
+            st.hot = p;
+            st.render();
+            const at = d3.pointer(e, st.box);
+            st.tip.show(at[0], at[1], [
+              p.title,
+              '30 days before: ' + Math.round(p.x * 100) + '¢',
+              '7 days before: ' + Math.round(p.y * 100) + '¢',
+              '1 day before: ' + Math.round(p.z * 100) + '¢',
+              'Resolved ' + (p.yes ? 'Yes' : 'No'),
+            ]);
+          })
+          .on('pointerleave', () => { st.hot = null; st.tip.hide(); st.render(); });
+
+        // the hovered dot gets a ring and a line down to the floor
+        const hot = st.hot ? [st.hot] : [];
+        st.gHot.selectAll('line').data(hot).join('line').attr('class', 'kx-drop')
+          .attr('x1', (p) => p.sx).attr('y1', (p) => p.sy)
+          .attr('x2', (p) => proj(p.x, p.y, 0)[0]).attr('y2', (p) => proj(p.x, p.y, 0)[1]);
+        st.gHot.selectAll('circle').data(hot).join('circle').attr('class', 'kx-ring')
+          .attr('cx', (p) => p.sx).attr('cy', (p) => p.sy).attr('r', 8);
+
+        // axis names and ends, on the edges nearest the viewer
+        const labels = [];
+        const ySide = proj(0.5, 1, 0)[2] > proj(0.5, 0, 0)[2] ? 1 : 0;
+        const xSide = proj(1, 0.5, 0)[2] > proj(0, 0.5, 0)[2] ? 1 : 0;
+        const off = (side) => (side ? 1.14 : -0.14);
+        const put = (p, text, strong, anchor) => {
+          const a = anchor || (p[0] < cx - 12 ? 'end' : p[0] > cx + 12 ? 'start' : 'middle');
+          const w = text.length * 7;   // rough width, to keep the label inside the drawing
+          const lo = a === 'end' ? w : a === 'middle' ? w / 2 : 0;
+          const hi = a === 'start' ? W - w : a === 'middle' ? W - w / 2 : W;
+          labels.push({x: Math.max(lo, Math.min(hi, p[0])), y: p[1] + 4, text, strong, anchor: a});
+        };
+        put(proj(0, off(ySide), 0), '0¢', false);
+        put(proj(1, off(ySide), 0), '100¢', false);
+        put(proj(0.5, ySide ? 1.3 : -0.3, 0), 'price 30 days before', true);
+        put(proj(off(xSide), 0, 0), '0¢', false);
+        put(proj(off(xSide), 1, 0), '100¢', false);
+        put(proj(xSide ? 1.3 : -0.3, 0.5, 0), '7 days before', true);
+        const left = corners.map((c) => ({c, p: proj(c[0], c[1], 0)})).reduce((m, c) => (c.p[0] < m.p[0] ? c : m));
+        const up = proj(left.c[0], left.c[1], 1);
+        put([up[0] - 8, up[1]], '100¢', false, 'end');
+        put([up[0], up[1] - 18], '1 day before', true, 'middle');
+        st.gAxis.selectAll('text').data(labels).join('text')
+          .attr('class', (d) => 'kx-label' + (d.strong ? ' kx-label-strong' : ''))
+          .attr('x', (d) => d.x).attr('y', (d) => d.y).attr('text-anchor', (d) => d.anchor).text((d) => d.text);
+      };
+      return st;
+    },
+
+    update(el, st) {
+      const g = dash.data('markets');
+      const cat = kx.cat();
+      const prm = dash.params();
+      const showYes = prm.showYes !== false, showNo = prm.showNo !== false;
+      const has = (v) => v !== null && v !== undefined && v !== '';
+      const rows = g.status === 'ok'
+        ? g.data.filter((m) => (cat === 'All' || m.category === cat) && has(m.p1) && has(m.p7) && has(m.p30))
+        : [];
+      st.box.hidden = !rows.length;
+      st.msg.hidden = !!rows.length;
+      if (!rows.length) {
+        st.msg.textContent = g.status === 'ok' ? 'No markets in this category traded 30 days before close.' : 'This chart didn’t load.';
+        return;
+      }
+      st.pts = rows
+        .filter((m) => (m.result === 'yes' ? showYes : showNo))
+        .map((m) => ({
+          key: m.ticker, title: String(m.title).replace(/\*\*/g, ''), yes: m.result === 'yes',
+          x: Number(m.p30), y: Number(m.p7), z: Number(m.p1),
+        }));
+      st.hot = null;
+      st.W = Math.min(el.clientWidth || 600, 820);
+      st.H = Math.round(Math.max(340, Math.min(620, st.W * 0.95)));
+      st.svg.attr('width', st.W).attr('height', st.H);
+
+      // dots lift off the floor whenever a new category is shown
+      if (st.key !== cat && kx.motion()) {
+        if (st.growTimer) st.growTimer.stop();
+        st.grow = 0;
+        st.growTimer = d3.timer((ms) => {
+          st.grow = d3.easeCubicOut(Math.min(1, ms / 1200));
+          st.render();
+          if (ms >= 1200) st.growTimer.stop();
+        });
+      }
+      st.key = cat;
+      st.render();
+
+      // turns slowly until someone takes hold of it; waits while hovered or off screen
+      if (!st.spinning && kx.motion()) {
+        st.spinning = true;
+        let last = performance.now();
+        const step = (now) => {
+          const dt = Math.min(0.05, (now - last) / 1000);
+          last = now;
+          if (st.touched) return;
+          const r = st.el.getBoundingClientRect();
+          if (!st.hover && r.bottom > 0 && r.top < window.innerHeight) {
+            st.yaw += dt * 0.12;
+            st.render();
+          }
+          st.raf = requestAnimationFrame(step);
+        };
+        st.raf = requestAnimationFrame(step);
+      }
+    },
+
+    unmount(el, st) {
+      if (st) { cancelAnimationFrame(st.raf); if (st.growTimer) st.growTimer.stop(); }
+    },
+  });
+</script>
+
+</div>
+<script>
+  (() => {
+    const btn = document.getElementById('kx-theme');
+    const show = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      btn.textContent = dark ? 'Light mode' : 'Dark mode';
+      btn.setAttribute('aria-pressed', String(dark));
+    };
+    btn.addEventListener('click', () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('kx-theme', next); } catch (e) {}
+      show();
+    });
+    show();
+  })();
+</script>
+</body>
+</html>
