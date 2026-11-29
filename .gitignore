@@ -1,3 +1,3 @@
 .venv/
 __pycache__/
-market_price.json
+market_price.json.DS_Store
