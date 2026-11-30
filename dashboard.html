@@ -177,6 +177,7 @@
   .kx-has-hot g:not(.kx-hot) .kx-face { opacity: 0.35; }
   .kx-hot .kx-face { stroke: var(--color-fg); stroke-width: 1.25; }
   .kx-bar-fill { border-radius: 7px; }
+  .kx-bar-base { box-shadow: 0 0 0 1.5px var(--color-panel); }
   .kx-bar-track { border-radius: 7px; }
   .kx-bar-row:hover .kx-bar-track { background: var(--cds-chart-axis); }
   @media (prefers-reduced-motion: no-preference) {
@@ -272,7 +273,7 @@
       <h2 class="kx-h2">Prices get sharper as close approaches</h2>
       <p class="kx-body">The line is the Brier score of the price on each day counting down to close. It sits at <b data-draw="h-brier" data-h="90">—</b> three months out and falls to <b data-draw="h-brier" data-h="1">—</b> on the last day. The dashed line is what always quoting the base rate would score on the same markets, so the gap between the two is what the market adds.</p>
       <div class="kx-legend" id="horizon-legend">
-        <span class="kx-key"><span class="kx-swatch kx-swatch-line" data-kx-swatch="0"></span>Kalshi price</span>
+        <span class="kx-key"><span class="kx-swatch kx-swatch-line" style="background: var(--color-fg)"></span>Kalshi price</span>
         <span class="kx-key"><span class="kx-swatch kx-swatch-dash"></span>Always quoting the base rate</span>
       </div>
       <p class="kx-note">Days are counted back from when trading closed. Some markets, elections among them, stay open after the result is known, which flatters the last few days.</p>
@@ -306,7 +307,7 @@
       <div class="kx-text">
         <h2 class="kx-h2">How the price moved in the biggest events</h2>
         <div class="kx-legend" id="paths-legend">
-          <span class="kx-key"><span class="kx-swatch kx-swatch-line" data-kx-swatch="0"></span>Resolved Yes</span>
+          <span class="kx-key"><span class="kx-swatch kx-swatch-line" style="background: var(--color-fg)"></span>Resolved Yes</span>
           <span class="kx-key"><span class="kx-swatch kx-swatch-line"></span>Resolved No</span>
         </div>
       </div>
@@ -719,17 +720,17 @@
     svg.append('path').attr('d', line('base')(rows)).attr('fill', 'none')
       .style('stroke', 'var(--color-fg-muted)').attr('stroke-width', 1.5).attr('stroke-dasharray', '5 4');
     const main = svg.append('path').attr('d', line('brier')(rows)).attr('fill', 'none')
-      .style('stroke', dash.colors[0]).attr('stroke-width', 2.5).attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round');
+      .style('stroke', 'var(--color-fg)').attr('stroke-width', 2.5).attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round');
     const lastRow = rows[0];
     const end = svg.append('g');
-    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 10).style('fill', dash.colors[0]).attr('fill-opacity', 0.2);
-    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 4.5).style('fill', dash.colors[0]).style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 10).style('fill', 'var(--color-fg)').attr('fill-opacity', 0.2);
+    end.append('circle').attr('cx', x(lastRow.days)).attr('cy', y(lastRow.brier)).attr('r', 4.5).style('fill', 'var(--color-fg)').style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
     end.append('text').attr('class', 'kx-label kx-label-strong').attr('x', x(lastRow.days) - 12).attr('y', y(lastRow.brier) + 16).attr('text-anchor', 'end').text(kx.f3(lastRow.brier));
 
     const cross = svg.append('g').style('display', 'none');
     cross.append('line').attr('y1', m.t).attr('y2', H - m.b).style('stroke', 'var(--cds-chart-reference)');
     const dotBase = cross.append('circle').attr('r', 3.5).style('fill', 'var(--color-fg-muted)');
-    const dotBrier = cross.append('circle').attr('r', 4).style('fill', dash.colors[0]).style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    const dotBrier = cross.append('circle').attr('r', 4).style('fill', 'var(--color-fg)').style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
     const tip = kx.tip(box);
     svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', W - m.l - m.r).attr('height', H - m.t - m.b)
       .attr('fill', 'transparent')
@@ -792,7 +793,7 @@
       } else {
         fill.style.width = width;
       }
-      fill.style.background = dash.colors[0];
+      fill.style.background = 'var(--color-fg)';
       const base = document.createElement('div');
       base.className = 'kx-bar-base';
       base.style.left = 'calc(' + (100 * r.base / max) + '% - 1px)';
@@ -859,11 +860,11 @@
     const drawn = svg.append('g').selectAll('path').data(ordered).join('path')
       .attr('d', (s) => line(s.points)).attr('fill', 'none').attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round')
       .attr('stroke-width', (s) => (s.yes ? 2.5 : 1.5))
-      .style('stroke', (s) => (s.yes ? dash.colors[0] : 'var(--cds-chart-muted)'));
+      .style('stroke', (s) => (s.yes ? 'var(--color-fg)' : 'var(--cds-chart-muted)'));
     const ends = svg.append('g').selectAll('circle').data(ordered).join('circle')
       .attr('cx', (s) => x(s.points[s.points.length - 1].days)).attr('cy', (s) => y(s.points[s.points.length - 1].cents))
       .attr('r', (s) => (s.yes ? 4.5 : 3))
-      .style('fill', (s) => (s.yes ? dash.colors[0] : 'var(--cds-chart-muted)'))
+      .style('fill', (s) => (s.yes ? 'var(--color-fg)' : 'var(--cds-chart-muted)'))
       .style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
 
     const dot = svg.append('circle').attr('r', 4).style('display', 'none').style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
@@ -882,7 +883,7 @@
         });
         if (!best) { dot.style('display', 'none'); tip.hide(); return; }
         dot.style('display', null).attr('cx', x(best.pt.days)).attr('cy', y(best.pt.cents))
-          .style('fill', best.s.yes ? dash.colors[0] : 'var(--color-fg-muted)');
+          .style('fill', best.s.yes ? 'var(--color-fg)' : 'var(--color-fg-muted)');
         tip.show(x(best.pt.days), y(best.pt.cents), [
           best.s.label,
           best.pt.cents + '¢, ' + best.pt.days + (best.pt.days === 1 ? ' day' : ' days') + ' before close',
