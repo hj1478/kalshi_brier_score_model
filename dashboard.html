@@ -134,8 +134,8 @@
   .kx-bar-top { display: flex; justify-content: space-between; gap: var(--cds-gap-md); font-size: var(--cds-font-size-body); color: var(--color-fg); }
   .kx-bar-val { color: var(--color-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: var(--cds-font-size-caption); }
   .kx-bar-val b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); font-size: var(--cds-font-size-body); }
-  .kx-bar-track { position: relative; height: 14px; background: var(--cds-chart-grid); border-radius: 3px; }
-  .kx-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
+  .kx-bar-track { position: relative; height: 14px; background: var(--cds-chart-grid); border-radius: 0; }
+  .kx-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 0; }
   .kx-bar-base { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--color-fg); }
   .kx-tablewrap { overflow-x: auto; }
   .kx-table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-body); }
@@ -176,9 +176,9 @@
   .kx-face { transition: opacity 160ms ease; }
   .kx-has-hot g:not(.kx-hot) .kx-face { opacity: 0.35; }
   .kx-hot .kx-face { stroke: var(--color-fg); stroke-width: 1.25; }
-  .kx-bar-fill { border-radius: 7px; }
+  .kx-bar-fill { border-radius: 0; }
   .kx-bar-base { box-shadow: 0 0 0 1.5px var(--color-panel); }
-  .kx-bar-track { border-radius: 7px; }
+  .kx-bar-track { border-radius: 0; }
   .kx-bar-row:hover .kx-bar-track { background: var(--cds-chart-axis); }
   @media (prefers-reduced-motion: no-preference) {
     .kx-bar-fill { transition: width 900ms cubic-bezier(0.2, 0.7, 0.2, 1); }
@@ -283,6 +283,37 @@
     </div>
   </section>
 
+  <section class="kx-row kx-row-stack" id="compare">
+    <style>
+      :root { --kx-k0: #1f6fd0; --kx-k1: #e06a1b; --kx-k2: #13897a; --kx-k3: #8a4fd8; --kx-k4: #c2407f; --kx-k5: #9a7400; --kx-k6: #2b9bd1; --kx-k7: #6b7a8c; }
+      :root[data-theme="dark"] { --kx-k0: #4f9bf5; --kx-k1: #f08a3c; --kx-k2: #2fb8a4; --kx-k3: #a982f0; --kx-k4: #e46aa3; --kx-k5: #d0a53a; --kx-k6: #5cc0ee; --kx-k7: #9aa7b6; }
+      .kx-toggle-solid[aria-pressed="true"] { background: var(--color-fg); color: var(--color-bg); }
+      .kx-zoom { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+      .kx-brush .selection { fill: var(--color-fg); fill-opacity: 0.08; stroke: var(--color-fg-muted); }
+    </style>
+    <div class="kx-split">
+      <div class="kx-text">
+        <h2 class="kx-h2">Compare categories day by day</h2>
+        <div class="kx-toggles" role="group" aria-label="Measure">
+          <button type="button" class="kx-toggle kx-toggle-solid" data-kx-metric="brier" aria-pressed="true">Brier score</button>
+          <button type="button" class="kx-toggle kx-toggle-solid" data-kx-metric="skill" aria-pressed="false">Skill vs base rate</button>
+        </div>
+      </div>
+      <div class="kx-text">
+        <p class="kx-body">Turn categories on and off to overlay their curves. Skill is the share of the base-rate score the price removes: 100% is perfect, 0% is no better than quoting how often the category resolved Yes, and below zero is worse.</p>
+        <div class="kx-zoom" role="group" aria-label="Days shown">Zoom
+          <button type="button" class="kx-toggle kx-toggle-solid" data-kx-zoom="120,1" aria-pressed="true">120 → 1 days</button>
+          <button type="button" class="kx-toggle kx-toggle-solid" data-kx-zoom="120,30" aria-pressed="false">120 → 30</button>
+          <button type="button" class="kx-toggle kx-toggle-solid" data-kx-zoom="30,1" aria-pressed="false">Last 30 days</button>
+        </div>
+      </div>
+    </div>
+    <div class="kx-toggles" id="compare-chips" data-draw="compare-chips" role="group" aria-label="Categories shown"></div>
+    <div class="kx-figure kx-card">
+      <div class="kx-chart" id="compare-chart" data-draw="compare-chart"></div>
+      <p class="kx-note">Hover for every visible category's value on that day. Drag across the chart to zoom into any range of days.</p>
+    </div>
+  </section>
   <section class="kx-row kx-row-flip" id="categories">
     <div class="kx-text">
       <h2 class="kx-h2">Some categories are priced far better than others</h2>
@@ -934,7 +965,7 @@
 </script>
 <script>
   // 3D scatter: one dot per market, placed by its price 30, 7 and 1 days before close.
-  document.querySelectorAll('.kx-toggle').forEach((btn) => {
+  document.querySelectorAll('.kx-toggle[data-kx-show]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const on = btn.getAttribute('aria-pressed') !== 'true';
       btn.setAttribute('aria-pressed', String(on));
@@ -1163,6 +1194,136 @@
     });
     show();
   })();
+</script>
+<script>
+  // Compare categories: overlaid Brier or skill curves, zoom presets or drag to zoom, hover for every value.
+  kx.cats = () => {
+    if (!kx._cats) kx._cats = Array.from(new Set(dash.data('horizon').data.map((r) => r.category))).filter((c) => c !== 'All').sort();
+    return kx._cats;
+  };
+  kx.catColor = (c) => (c === 'All' ? 'var(--color-fg)' : 'var(--kx-k' + (kx.cats().indexOf(c) % 8) + ')');
+  kx.short = (c) => (c === 'Science and Technology' ? 'Science & Tech' : c === 'All' ? 'All categories' : c);
+  kx.days = (d) => d + (d === 1 ? ' day' : ' days');
+
+  const cmp = {on: new Set(['All', 'Economics', 'Politics', 'Science and Technology']), metric: 'brier', zoom: [120, 1]};
+  const fmtSkill = d3.format('+.0%');
+
+  document.querySelectorAll('[data-kx-metric]').forEach((b) => b.addEventListener('click', () => {
+    cmp.metric = b.getAttribute('data-kx-metric');
+    dash.setParams({});
+  }));
+  document.querySelectorAll('[data-kx-zoom]').forEach((b) => b.addEventListener('click', () => {
+    cmp.zoom = b.getAttribute('data-kx-zoom').split(',').map(Number);
+    dash.setParams({});
+  }));
+
+  dash.draw('compare-chips', {
+    mount(el) {
+      const btns = ['All'].concat(kx.cats()).map((c) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'kx-toggle';
+        const sw = document.createElement('span');
+        sw.className = 'kx-swatch kx-swatch-line';
+        sw.style.background = kx.catColor(c);
+        b.append(sw, kx.short(c));
+        b.addEventListener('click', () => {
+          if (cmp.on.has(c)) cmp.on.delete(c); else cmp.on.add(c);
+          dash.setParams({});
+        });
+        el.appendChild(b);
+        return [c, b];
+      });
+      return {btns};
+    },
+    update(el, st) { st.btns.forEach(([c, b]) => b.setAttribute('aria-pressed', String(cmp.on.has(c)))); },
+  });
+
+  dash.draw('compare-chart', (el) => {
+    document.querySelectorAll('[data-kx-metric]').forEach((b) => b.setAttribute('aria-pressed', String(b.getAttribute('data-kx-metric') === cmp.metric)));
+    document.querySelectorAll('[data-kx-zoom]').forEach((b) => b.setAttribute('aria-pressed', String(b.getAttribute('data-kx-zoom') === cmp.zoom.join(','))));
+    if (!kx.ready(el, ['horizon'], 'This chart')) return;
+    const skill = cmp.metric === 'skill';
+    const fmt = skill ? fmtSkill : kx.f3;
+    const [hi, lo] = cmp.zoom;
+    const all = dash.data('horizon').data;
+    const series = ['All'].concat(kx.cats()).filter((c) => cmp.on.has(c)).map((c) => ({
+      cat: c,
+      color: kx.catColor(c),
+      pts: all.filter((r) => r.category === c && Number(r.days_before) <= hi && Number(r.days_before) >= lo)
+        .map((r) => {
+          const p = {days: Number(r.days_before), brier: Number(r.brier), base: Number(r.base_brier), n: Number(r.markets)};
+          p.v = skill ? (p.base > 0 ? 1 - p.brier / p.base : null) : p.brier;
+          return p;
+        })
+        .filter((p) => p.v !== null)
+        .sort((a, b) => a.days - b.days),
+    })).filter((s) => s.pts.length > 1);
+    if (!series.length) { el.replaceChildren('Turn on at least one category above.'); return; }
+
+    const W = el.clientWidth || 600, H = 360, m = {t: 14, r: 20, b: 44, l: 52};
+    const box = document.createElement('div');
+    box.className = 'kx-chartbox';
+    const svg = d3.select(box).append('svg').attr('class', 'kx-svg').attr('width', W).attr('height', H).attr('role', 'img')
+      .attr('aria-label', (skill ? 'Skill against the base rate' : 'Brier score') + ' by days before close for ' + series.map((s) => kx.short(s.cat)).join(', ') + '.');
+    const x = d3.scaleLinear().domain([hi, lo]).range([m.l, W - m.r]);
+    const vals = series.flatMap((s) => s.pts.map((p) => p.v));
+    const y = d3.scaleLinear().domain(skill ? [Math.max(-2, Math.min(0, d3.min(vals))), 1] : [0, d3.max(vals)]).nice().range([H - m.b, m.t]);
+
+    svg.append('g').attr('class', 'kx-axis kx-grid').attr('transform', 'translate(' + m.l + ',0)')
+      .call(d3.axisLeft(y).ticks(6).tickFormat(skill ? d3.format('.0%') : kx.f3).tickSize(-(W - m.l - m.r)).tickPadding(8))
+      .call((g) => g.select('.domain').remove());
+    svg.append('g').attr('class', 'kx-axis').attr('transform', 'translate(0,' + (H - m.b) + ')')
+      .call(d3.axisBottom(x).ticks(Math.max(3, Math.floor(W / 90))).tickFormat(d3.format('d')).tickSizeOuter(0));
+    svg.append('text').attr('class', 'kx-label').attr('x', W - m.r).attr('y', H - 6).attr('text-anchor', 'end').text('days before close →');
+    if (skill) {
+      svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(0)).attr('y2', y(0))
+        .style('stroke', 'var(--color-fg-muted)').attr('stroke-dasharray', '5 4');
+      svg.append('text').attr('class', 'kx-label').attr('x', m.l + 6).attr('y', y(0) - 6).text('base rate');
+    }
+
+    const clip = 'kx-cmp-clip';
+    svg.append('clipPath').attr('id', clip).append('rect').attr('x', m.l).attr('y', m.t - 4).attr('width', W - m.l - m.r).attr('height', H - m.t - m.b + 8);
+    const line = d3.line().x((p) => x(p.days)).y((p) => y(p.v));
+    const drawn = svg.append('g').attr('clip-path', 'url(#' + clip + ')').selectAll('path').data(series).join('path')
+      .attr('d', (s) => line(s.pts)).attr('fill', 'none').attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round')
+      .attr('stroke-width', (s) => (s.cat === 'All' ? 3 : 2)).style('stroke', (s) => s.color);
+
+    const cross = svg.append('g').style('display', 'none').style('pointer-events', 'none');
+    const crossLine = cross.append('line').attr('y1', m.t).attr('y2', H - m.b).style('stroke', 'var(--cds-chart-reference)');
+    const dots = cross.selectAll('circle').data(series).join('circle').attr('r', 4)
+      .style('fill', (s) => s.color).style('stroke', 'var(--color-panel)').attr('stroke-width', 1.5);
+    const tip = kx.tip(box);
+
+    const brush = d3.brushX().extent([[m.l, m.t], [W - m.r, H - m.b]]).on('end', (e) => {
+      if (!e.selection || !e.sourceEvent) return;
+      const [a, b] = e.selection.map((px) => x.invert(px));
+      const top = Math.round(Math.max(a, b)), bottom = Math.max(1, Math.round(Math.min(a, b)));
+      if (top - bottom >= 3) cmp.zoom = [top, bottom];
+      dash.setParams({});
+    });
+    const gb = svg.append('g').attr('class', 'kx-brush').call(brush);
+    gb.on('dblclick', () => { cmp.zoom = [120, 1]; dash.setParams({}); });
+    gb.on('pointermove.kx', (e) => {
+      const d = Math.round(x.invert(d3.pointer(e, box)[0]));
+      const hits = series.map((s) => {
+        const pt = s.pts.reduce((best, p) => (Math.abs(p.days - d) < Math.abs(best.days - d) ? p : best));
+        return Math.abs(pt.days - d) <= 2 ? {s, pt} : null;
+      });
+      if (!hits.some(Boolean)) { cross.style('display', 'none'); tip.hide(); return; }
+      cross.style('display', null);
+      crossLine.attr('x1', x(d)).attr('x2', x(d));
+      dots.style('display', (s, i) => (hits[i] ? null : 'none'))
+        .attr('cx', (s, i) => (hits[i] ? x(hits[i].pt.days) : 0)).attr('cy', (s, i) => (hits[i] ? y(hits[i].pt.v) : 0));
+      const rows = hits.filter(Boolean).sort((p, q) => q.pt.v - p.pt.v);
+      tip.show(x(d), m.t + 24 + 16 * rows.length + 30, [kx.days(d) + ' before close']
+        .concat(rows.map((r) => kx.short(r.s.cat) + ': ' + fmt(r.pt.v) + ' · ' + kx.int(r.pt.n) + ' mkts')));
+    }).on('pointerleave.kx', () => { cross.style('display', 'none'); tip.hide(); });
+
+    const animate = kx.fresh(el, cmp.metric + '|' + cmp.zoom);
+    el.replaceChildren(box);
+    if (animate) kx.drawIn(drawn, 1100);
+  });
 </script>
 </body>
 </html>
